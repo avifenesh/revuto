@@ -5,6 +5,7 @@ import { listReviewers } from './reviewers.js';
 export interface CheckReconciliationDependencies {
   readonly repos?: readonly string[];
   readonly authForRepo?: (app: GithubAppConfig, repo: string) => Promise<GithubAuth>;
+  readonly before?: Date;
 }
 
 export interface CheckReconciliationResult {
@@ -13,9 +14,8 @@ export interface CheckReconciliationResult {
 }
 
 /**
- * Fail Revuto checks left in progress by a previous daemon process. This runs
- * before the new webhook server starts, so every matching in-progress check is
- * orphaned: no review in this process can still complete it.
+ * Fail Revuto checks started before this daemon began serving webhooks.
+ * GitHub uses whole seconds, so checks in the boundary second are preserved.
  */
 export async function reconcileStaleReviewChecks(
   config: ReviewerConfig,
@@ -23,6 +23,7 @@ export async function reconcileStaleReviewChecks(
 ): Promise<CheckReconciliationResult> {
   const app = config.github.app;
   if (!app) return { completed: 0, failedRepos: 0 };
+  const cutoff = Math.floor((deps.before ?? new Date()).getTime() / 1000) * 1000;
 
   const repos = deps.repos ?? listReviewers(config).map((reviewer) => reviewer.repo);
   const authForRepo = deps.authForRepo ?? getRepositoryInstallationOctokit;
@@ -55,6 +56,7 @@ export async function reconcileStaleReviewChecks(
         });
         for (const check of checks) {
           if (check.status !== 'in_progress' || check.name !== app.checkName || check.app?.id !== app.appId) continue;
+          if (!(Date.parse(check.started_at ?? '') < cutoff)) continue;
           await auth.octokit.checks.update({
             owner,
             repo,

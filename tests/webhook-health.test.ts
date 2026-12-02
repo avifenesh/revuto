@@ -40,6 +40,7 @@ function fixture(extraDeps: WebhookHealthDependencies = {}) {
   let rejectRedelivery = false;
   let rejectDemo = false;
   let demoNotInstalled = false;
+  let pullsMissing = false;
   let metadataMissing = false;
   const gone = new Set<string>();
   const detailErrors = new Map<string, number>();
@@ -86,9 +87,12 @@ function fixture(extraDeps: WebhookHealthDependencies = {}) {
       if (rejectDemo && repo === 'octo/demo') throw new Error('secret-repository-error');
       return { octokit: {
         pulls: { list: () => {} },
-        paginate: async () => repo === 'octo/demo'
-          ? [{ number: 1, head: { sha: 'head-1' } }, { number: 2, head: { sha: 'head-2' } }]
-          : [{ number: 3, head: { sha: 'head-3' } }],
+        paginate: async () => {
+          if (pullsMissing && repo === 'octo/demo') throw Object.assign(new Error('private details'), { status: 404 });
+          return repo === 'octo/demo'
+            ? [{ number: 1, head: { sha: 'head-1' } }, { number: 2, head: { sha: 'head-2' } }]
+            : [{ number: 3, head: { sha: 'head-3' } }];
+        },
       } } as unknown as GithubAuth;
     },
     repair: async (argv) => {
@@ -108,6 +112,7 @@ function fixture(extraDeps: WebhookHealthDependencies = {}) {
     rejectRepair: (value: boolean) => { rejectRepair = value; },
     rejectRedelivery: (value: boolean) => { rejectRedelivery = value; },
     rejectDemo: (value: boolean) => { rejectDemo = value; },
+    pullsMissing: (value: boolean) => { pullsMissing = value; },
     demoNotInstalled: (value: boolean) => { demoNotInstalled = value; },
     metadataMissing: (value: boolean) => { metadataMissing = value; },
     gone: (id: number | string) => gone.add(String(id)),
@@ -740,4 +745,24 @@ test('a failed alert state save leaves no temp file behind', async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('an unavailable PR list retires that repository’s candidates without blocking another repository', async () => {
+  const f = fixture();
+  f.recent([delivery(50, 202), delivery(30), delivery(20)]);
+  f.payload(30, 'octo/demo', 1, 'head-1');
+  f.payload(20, 'octo/other', 3, 'head-3');
+  f.pullsMissing(true);
+  await f.check();
+  await f.check();
+  assert.equal(f.repos.filter((name) => name === 'octo/demo').length, 1);
+  assert.deepEqual(f.redeliveries, ['20']);
+  assert.doesNotMatch(f.logs.join('\n'), /private details/);
+});
+
+test('a failed repair reports its numeric exit code without command output', async () => {
+  const f = fixture({ repair: () => runWebhookRepair([process.execPath, '-e', 'console.error("private output"); process.exit(23)']) });
+  await f.check();
+  assert.ok(f.logs.some((line) => line.includes('command 1 of 2') && line.includes('exit code 23')));
+  assert.doesNotMatch(f.logs.join('\n'), /private output|process.exit/);
 });

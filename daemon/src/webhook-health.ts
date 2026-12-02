@@ -108,7 +108,7 @@ export interface WebhookHealthDependencies {
 
 /** Carries only a fixed reason, so it is safe to log. */
 export class WebhookRepairError extends Error {
-  constructor(readonly reason: 'start' | 'exit') {
+  constructor(readonly reason: 'start' | 'exit', readonly exitCode?: number) {
     super(reason === 'start' ? 'webhook repair could not start' : 'webhook repair failed or timed out');
   }
 }
@@ -132,7 +132,7 @@ export function runWebhookRepair(argv: readonly string[], timeoutMs = 30_000, en
     child.once('close', (code) => {
       clearTimeout(timer);
       if (code === 0) resolve();
-      else reject(new WebhookRepairError('exit'));
+      else reject(new WebhookRepairError('exit', code ?? undefined));
     });
   });
 }
@@ -293,7 +293,9 @@ export function createWebhookHealthCheck(config: ReviewerConfig, deps: WebhookHe
               // Name the step, never its argv or output.
               const reason = err instanceof WebhookRepairError && err.reason === 'start'
                 ? 'could not start (use an absolute executable path; the daemon PATH may not include it)'
-                : 'failed or timed out';
+                : err instanceof WebhookRepairError && err.exitCode !== undefined
+                  ? `failed with exit code ${err.exitCode}`
+                  : 'failed or timed out';
               log(`repair command ${index + 1} of ${commands.length} ${reason}; will retry on the next poll`);
               return;
             }
@@ -359,20 +361,23 @@ export function createWebhookHealthCheck(config: ReviewerConfig, deps: WebhookHe
       }
       for (const [slug, candidates] of byRepo) {
         const [owner, repo] = slug.split('/');
+        const retireUnavailable = () => {
+          for (const { delivery } of candidates) {
+            markHandled(delivery);
+            awaiting.delete(delivery.guid);
+            retrying.delete(delivery.id);
+          }
+          if (!reportedNotInstalled.has(slug)) {
+            reportedNotInstalled.add(slug);
+            log('App is not installed for a candidate repository or its PR list is unavailable; skipping');
+          }
+        };
         let auth: GithubAuth;
         try {
           auth = await (deps.authForRepo ?? getRepositoryInstallationOctokit)(app, slug);
         } catch (err) {
           if (err instanceof RepositoryNotInstalledError) {
-            for (const { delivery } of candidates) {
-              markHandled(delivery);
-              awaiting.delete(delivery.guid);
-              retrying.delete(delivery.id);
-            }
-            if (!reportedNotInstalled.has(slug)) {
-              reportedNotInstalled.add(slug);
-              log('App is not installed for a candidate repository; skipping');
-            }
+            retireUnavailable();
           } else {
             incomplete = true;
             for (const { delivery } of candidates) retrying.add(delivery.id);
@@ -381,7 +386,15 @@ export function createWebhookHealthCheck(config: ReviewerConfig, deps: WebhookHe
           continue;
         }
         try {
-          const pulls = await auth.octokit.paginate(auth.octokit.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+          const pulls = await auth.octokit.paginate(auth.octokit.pulls.list, { owner, repo, state: 'open', per_page: 100 })
+            .catch((err: unknown) => {
+              if ((err as { status?: number })?.status === 404) return undefined;
+              throw err;
+            });
+          if (!pulls) {
+            retireUnavailable();
+            continue;
+          }
           const heads = new Map(pulls.map((pull) => [pull.number, pull.head.sha]));
           const picked = new Set<number>();
           for (const { delivery, payload } of candidates) {

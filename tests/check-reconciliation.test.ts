@@ -34,7 +34,9 @@ test('startup reconciliation fails only Revuto-owned in-progress checks', async 
           return [{ head: { sha: 'a'.repeat(40) }, html_url: 'https://github.com/octo/demo/pull/42' }];
         }
         return [
-          { id: 10, name: 'revuto-review', status: 'in_progress', app: { id: 1234 } },
+          { id: 10, name: 'revuto-review', status: 'in_progress', started_at: '2026-01-01T00:00:00Z', app: { id: 1234 } },
+          { id: 14, name: 'revuto-review', status: 'in_progress', started_at: '2026-01-01T00:01:00Z', app: { id: 1234 } },
+          { id: 15, name: 'revuto-review', status: 'in_progress', started_at: '2026-01-01T00:02:00Z', app: { id: 1234 } },
           { id: 11, name: 'revuto-review', status: 'completed', app: { id: 1234 } },
           { id: 12, name: 'revuto-review', status: 'in_progress', app: { id: 9999 } },
           { id: 13, name: 'other-check', status: 'in_progress', app: { id: 1234 } },
@@ -46,6 +48,7 @@ test('startup reconciliation fails only Revuto-owned in-progress checks', async 
 
   const result = await reconcileStaleReviewChecks(config, {
     repos: ['octo/demo'],
+    before: new Date('2026-01-01T00:01:00Z'),
     authForRepo: async () => auth,
   });
 

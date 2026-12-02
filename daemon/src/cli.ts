@@ -135,16 +135,17 @@ async function main(): Promise<void> {
     }
     case 'daemon': {
       const cfg = config();
-      await reapReviewWorktrees(cfg);
+      const before = new Date();
       if (cfg.github.app) {
         const app = cfg.github.app;
-        const reconciled = await reconcileStaleReviewChecks(cfg);
+        await startWebhookServer(cfg);
+        console.log(`webhook listening on http://${app.host}:${app.port}${app.path}`);
+        const reconciled = await reconcileStaleReviewChecks(cfg, { before });
         if (reconciled.completed > 0 || reconciled.failedRepos > 0) {
           console.log(`check reconciliation: completed=${reconciled.completed} failed_repos=${reconciled.failedRepos}`);
         }
-        await startWebhookServer(cfg);
-        console.log(`webhook listening on http://${app.host}:${app.port}${app.path}`);
       }
+      await reapReviewWorktrees(cfg);
       startDaemon(cfg);
       console.log('daemon running — Ctrl-C to stop');
       break;
