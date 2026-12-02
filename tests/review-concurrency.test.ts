@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
@@ -91,6 +91,17 @@ test('Worktrees and Git registrations are removed after success, error and cance
     assert.equal(readdirSync(join(cfg.review.workspaceDir,'.review-runs')).length,0);
     const list=await reviewGit(['worktree','list','--porcelain'],{cwd:reviewCachePath(cfg,'a/repo')});assert.equal(list.split('\n').filter(x=>x.startsWith('worktree ')).length,1);
   } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('Startup can pass a manifest that vanished after listing the run directory', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'review-ended-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cfg = config(root);
+  const runs = join(cfg.review.workspaceDir, '.review-runs');
+  mkdirSync(runs, { recursive: true });
+  // A dangling entry gives readFile the same ENOENT as a concurrent review's cleanup.
+  symlinkSync(join(root, 'already-removed'), join(runs, 'pr-1-ended.owner.json'));
+  assert.equal(await reapReviewWorktrees(cfg), 0);
 });
 
 test('Startup reaps worktrees whose process crashed without running finally', async () => {

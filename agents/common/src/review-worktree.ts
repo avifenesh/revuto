@@ -67,14 +67,30 @@ export async function reapReviewWorktrees(config: ReviewerConfig): Promise<numbe
     if (incomplete && !existsSync(join(dir, `${file}.owner.json`))) {
       try { process.kill(Number(incomplete[1]), 0); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ESRCH' && (await readdir(join(dir,file))).length === 0) {
-          await rm(join(dir,file), { recursive: true }); await rm(join(dir,`${file}.owner.json.tmp`), { force: true }); removed++;
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
+        const workspace = join(dir, file);
+        try {
+          if ((await readdir(workspace)).length > 0) continue;
+          await rm(workspace, { recursive: true });
+        } catch (readError) {
+          if ((readError as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw readError;
         }
+        await rm(`${workspace}.owner.json.tmp`, { force: true });
+        removed++;
       }
       continue;
     }
     if (!file.endsWith('.owner.json')) continue;
-    const manifest = join(dir, file); const owner: Owner = JSON.parse(await readFile(manifest, 'utf8'));
+    const manifest = join(dir, file);
+    let owner: Owner;
+    try {
+      owner = JSON.parse(await readFile(manifest, 'utf8'));
+    } catch (error) {
+      // A review admitted during startup can finish after readdir lists its manifest.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
     if (owner.host !== hostname()) continue;
     try { process.kill(owner.pid, 0); continue; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
     await removeOwned(config, owner, manifest); removed++;
