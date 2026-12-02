@@ -66,16 +66,21 @@ function scheduleRepo(config: ReviewerConfig, r: ReviewerSettings, jobs: Schedul
     return cur ? run(cur) : { skipped: 'no longer registered' };
   };
   const tasks: ScheduledTask[] = [];
-  for (const [job, expr, fn] of [
-    ['review', s.review, withCurrent((cur) => jobs.review(config, cur))],
-    ['learn', s.learn, withCurrent((cur) => jobs.learn(config, cur))],
-    ['decay', s.decay, withCurrent((cur) => jobs.decay(config, cur))],
-  ] as const) {
-    if (!cron.validate(expr)) {
-      console.error(`[${job}] ${r.repo}: invalid cron "${expr}" — skipped`);
-      continue;
+  try {
+    for (const [job, expr, fn] of [
+      ['review', s.review, withCurrent((cur) => jobs.review(config, cur))],
+      ['learn', s.learn, withCurrent((cur) => jobs.learn(config, cur))],
+      ['decay', s.decay, withCurrent((cur) => jobs.decay(config, cur))],
+    ] as const) {
+      if (!cron.validate(expr)) {
+        console.error(`[${job}] ${r.repo}: invalid cron "${expr}" — skipped`);
+        continue;
+      }
+      tasks.push(cron.schedule(expr, () => guard(config, job, r.repo, fn)));
     }
-    tasks.push(cron.schedule(expr, () => guard(config, job, r.repo, fn)));
+  } catch (error) {
+    for (const task of tasks) void task.stop();
+    throw error;
   }
   console.log(`scheduled ${r.repo}: review='${s.review}' learn='${s.learn}' decay='${s.decay}'`);
   return tasks;
@@ -208,13 +213,20 @@ export function followRegistry(config: ReviewerConfig, schedule: LiveSchedule): 
 }
 
 export function startDaemon(config: ReviewerConfig): LiveSchedule {
-  startWebhookHealthMonitor(config);
   const reviewers = listReviewers(config);
   if (reviewers.length === 0) {
     console.warn('no reviewers registered — add one with `revuto init <owner/repo>` (or `revuto add`)');
   }
   const schedule = new LiveSchedule(config);
-  schedule.reconcile(reviewers);
-  followRegistry(config, schedule);
-  return schedule;
+  let stopFollowing: (() => void) | undefined;
+  try {
+    schedule.reconcile(reviewers);
+    stopFollowing = followRegistry(config, schedule);
+    startWebhookHealthMonitor(config);
+    return schedule;
+  } catch (error) {
+    stopFollowing?.();
+    schedule.stop();
+    throw error;
+  }
 }

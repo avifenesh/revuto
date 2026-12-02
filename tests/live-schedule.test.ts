@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, renameSync, rmSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ReviewerConfig } from '../agents/common/src/config.js';
 import { removeReviewer, setPaused, setSchedule, writeReviewer, type ReviewerSettings } from '../daemon/src/reviewers.js';
-import { followRegistry, LiveSchedule, type SchedulerJobs } from '../daemon/src/scheduler.js';
+import { followRegistry, LiveSchedule, startDaemon, type SchedulerJobs } from '../daemon/src/scheduler.js';
 
 function vault(): { cfg: ReviewerConfig; done: () => void } {
   const root = mkdtempSync(join(process.env.TMPDIR ?? `${process.env.HOME}/.cache`, 'revuto-live-schedule-'));
@@ -124,4 +124,22 @@ test('followRegistry keeps working after the reviewers dir is replaced', async (
     schedule.stop();
     done();
   }
+});
+
+test('a failed startup registry read leaves no health interval', (t) => {
+  const { cfg, done } = vault();
+  t.after(done);
+  mkdirSync(join(cfg.vaultPath, 'reviewers'));
+  symlinkSync(join(cfg.vaultPath, 'removed'), join(cfg.vaultPath, 'reviewers', 'vanished.md'));
+  const intervals: ReturnType<typeof setInterval>[] = [];
+  const original = globalThis.setInterval;
+  t.mock.method(globalThis, 'setInterval', (...args: Parameters<typeof setInterval>) => {
+    const timer = original(...args);
+    intervals.push(timer);
+    return timer;
+  });
+  t.after(() => intervals.forEach(clearInterval));
+  const app = { appId: 1, privateKeyPath: join(cfg.vaultPath, 'unused'), webhookHealthIntervalMinutes: 3 };
+  assert.throws(() => startDaemon({ ...cfg, github: { ...cfg.github, app } } as ReviewerConfig), /ENOENT/);
+  assert.equal(intervals.length, 0);
 });
