@@ -13,7 +13,7 @@
 # Config resolves from the vault by default ($REVUTO_VAULT or ~/revuto). Set
 # REVUTO_VAULT below if your vault is elsewhere, or REVUTO_CONFIG for an explicit path.
 #
-# Global install (npm i -g revuto): set `ExecStart=/usr/bin/env revuto daemon`
+# Global install (npm i -g @avifen/revuto): set `ExecStart=/usr/bin/env revuto daemon`
 # and drop WorkingDirectory.
 #
 # %h expands to the user's home directory.

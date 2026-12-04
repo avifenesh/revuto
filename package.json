@@ -1,5 +1,5 @@
 {
-  "name": "revuto",
+  "name": "@avifen/revuto",
   "version": "0.1.0",
   "type": "module",
   "description": "Local, supplier-agnostic, repo-agnostic autonomous PR reviewer. Stands up a learning reviewer for any repo: clone + onboard + PR-history backfill \u2192 curated skill, then poll-review + learn loop with skills graduated into an external (Obsidian) vault.",

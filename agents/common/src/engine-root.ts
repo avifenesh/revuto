@@ -1,7 +1,7 @@
 /**
  * Locate the package root (nearest dir with a package.json), walking up from this
  * module. Robust across `tsx` (source tree), `node dist/...`, and a global npm
- * install (node_modules/revuto/...). Used to read bundled assets like
+ * install (node_modules/@avifen/revuto/...). Used to read bundled assets like
  * agent-knowledge/.
  */
 import { fileURLToPath } from 'node:url';

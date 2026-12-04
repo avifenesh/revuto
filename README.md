@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/avifenesh/revuto/actions/workflows/ci.yml"><img src="https://github.com/avifenesh/revuto/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/avifenesh/revuto/actions/workflows/codeql.yml"><img src="https://github.com/avifenesh/revuto/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
-  <a href="https://www.npmjs.com/package/revuto"><img src="https://img.shields.io/npm/v/revuto.svg" alt="npm"></a>
+  <a href="https://www.npmjs.com/package/@avifen/revuto"><img src="https://img.shields.io/npm/v/@avifen/revuto.svg" alt="npm"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
 </p>
 
@@ -42,6 +42,8 @@ revuto init-config         # writes ~/revuto/revuto.config.json
 
 The npm release (`revuto` 0.1.1) predates the Claude Code, Codex, Antigravity and
 Grok reviewers and the GitHub App. Install from source until the next release.
+From that release the npm package is `@avifen/revuto`, and the old `revuto` name
+stays at 0.1.1. The command is still `revuto`.
 
 Pick a reviewer from the next section and put it in `models.review`. Then:
 
