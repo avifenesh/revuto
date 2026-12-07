@@ -27,6 +27,7 @@ import { isToolErrorOutput, startReviewTrace, type TraceWriter } from './trace.j
 import { ModelRefusalError } from './refusal.js';
 import { codexCatalogArgs, codexEnvironment, codexExecArgs, codexExecutableRoots, codexReviewSchema, codexUsesLogin, normalizeCodexEvents, restrictCodexCatalog, revutoCodexHome, type CodexStreamState } from './codex-review.js';
 import { renderPrOverview } from './workspace.js';
+import { copilotArgs, copilotEnvironment, normalizeCopilotEvents, prepareCopilotHome, withoutMentions, writeReviewFiles, type CopilotStreamState } from './copilot-review.js';
 import { repoSlug } from './store/markdown-skills.js';
 import { fenceUntrusted, stripControl } from './untrusted.js';
 import { CLAUDE_REVIEW_TOOLS, REVIEW_COMMAND_ENV, checkoutGitDir, claudeReviewSettings, copySkills, reviewRunLayout, type ReviewRunLayout } from './native-sandbox.js';
@@ -194,7 +195,7 @@ export interface RunAgyCliOptions {
   readonly onStep?: (step: AgyStepUpdate) => void;
 }
 
-type NativeRunner = 'agy' | 'claude' | 'codex';
+type NativeRunner = 'agy' | 'claude' | 'codex' | 'copilot';
 
 const AGY_PASSTHROUGH_KEYS = ['USER', 'PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
   // AGY's Google OAuth lives in the desktop keyring, reached over the session bus.
@@ -221,7 +222,7 @@ export function agyEnvironment(home: string, cwd: string, env: NodeJS.ProcessEnv
 }
 
 function runnerOf(spec: ModelSpec): NativeRunner {
-  return spec.api === 'claude' ? 'claude' : spec.api === 'codex' ? 'codex' : 'agy';
+  return spec.api === 'claude' ? 'claude' : spec.api === 'codex' ? 'codex' : spec.api === 'copilot' ? 'copilot' : 'agy';
 }
 
 /** Tool calls that inspect the PR: a shell command (git, rg, python) or a file read or search. */
@@ -257,6 +258,27 @@ export async function runAgyCli(opts: RunAgyCliOptions): Promise<AgyCliRun> {
       await mkdir(settings, { recursive: true });
       await writeFile(join(settings, 'settings.json'), `${JSON.stringify(AGY_REVIEW_SETTINGS)}\n`);
       return await spawnNativeCli(opts, undefined, undefined, home);
+    }
+    if (runner === 'copilot') {
+      const layout = reviewRunLayout(dir);
+      const copilotHome = join(dir, 'copilot');
+      await mkdir(home);
+      await mkdir(copilotHome);
+      await prepareCopilotHome(copilotHome, opts.spec.model);
+      const run = { home, copilotHome, logDir: join(dir, 'logs') };
+      if (opts.probe || opts.structuredOnly) {
+        const prompt = opts.schema ? `${opts.prompt}\n\nYour reply must be one JSON object, with no code fence or text around it, valid against this JSON Schema: ${opts.schema}` : opts.prompt;
+        return await spawnNativeCli({ ...opts, prompt }, undefined, undefined, undefined, { ...run, addDirs: [], tools: [] });
+      }
+      await mkdir(layout.scratch);
+      await copySkills(opts.skillsDir, layout.skills);
+      const files = await writeReviewFiles(opts.cwd, layout.scratch, opts.diffRange, opts.sinceRange, opts.signal);
+      const prompt = [opts.prompt, '', '## Workspace', ...files,
+        ...(existsSync(layout.skills)
+          ? [`- All of this repository's revuto skills and its textbook, to read when the change touches their topic: ${layout.skills}. The ones selected for this PR are already under Repository knowledge.`]
+          : [])].join('\n');
+      return await spawnNativeCli({ ...opts, prompt }, undefined, undefined, undefined,
+        { ...run, addDirs: [layout.scratch, ...(existsSync(layout.skills) ? [layout.skills] : [])] });
     }
     const scratchHome = join(dir, 'user-home');
     await mkdir(scratchHome);
@@ -305,7 +327,8 @@ export async function runAgyCli(opts: RunAgyCliOptions): Promise<AgyCliRun> {
 export function nativeCommand(spec: ModelSpec): string {
   const runner = runnerOf(spec);
   const command = spec.command?.trim()
-    || (runner === 'claude' ? 'claude' : runner === 'codex' ? process.env.REVUTO_CODEX_COMMAND?.trim() || 'codex' : process.env.REVUTO_AGY_COMMAND?.trim() || 'agy');
+    || (runner === 'claude' ? 'claude' : runner === 'codex' ? process.env.REVUTO_CODEX_COMMAND?.trim() || 'codex'
+      : runner === 'copilot' ? process.env.REVUTO_COPILOT_COMMAND?.trim() || 'copilot' : process.env.REVUTO_AGY_COMMAND?.trim() || 'agy');
   return command.includes('/') ? resolve(command) : command;
 }
 
@@ -346,10 +369,10 @@ interface ClaudeRun {
   readonly settings?: Record<string, unknown>;
 }
 
-async function spawnNativeCli(opts: RunAgyCliOptions, codex?: { codexHome: string; schemaPath?: string; scratchHome?: string; catalogPath?: string; writableDirs?: string[]; readableDirs?: string[] }, claudeRun?: ClaudeRun, agyHome?: string): Promise<AgyCliRun> {
+async function spawnNativeCli(opts: RunAgyCliOptions, codex?: { codexHome: string; schemaPath?: string; scratchHome?: string; catalogPath?: string; writableDirs?: string[]; readableDirs?: string[] }, claudeRun?: ClaudeRun, agyHome?: string, copilot?: { home: string; copilotHome: string; logDir: string; addDirs: string[]; tools?: string[] }): Promise<AgyCliRun> {
   const runner = runnerOf(opts.spec);
   const claude = runner === 'claude';
-  const label = runner === 'claude' ? 'Claude CLI' : runner === 'codex' ? 'Codex CLI' : 'AGY';
+  const label = runner === 'claude' ? 'Claude CLI' : runner === 'codex' ? 'Codex CLI' : runner === 'copilot' ? 'Copilot CLI' : 'AGY';
   const command = nativeCommand(opts.spec);
   const timeoutMs = opts.timeoutMs ?? AGY_DEFAULT_TIMEOUT_MS;
   const maxSteps = opts.maxSteps ?? 150;
@@ -358,10 +381,10 @@ async function spawnNativeCli(opts: RunAgyCliOptions, codex?: { codexHome: strin
   if (claude && (![maxSteps, maxOutputTokens].every(n => Number.isSafeInteger(n) && n > 0))) {
     throw new Error('Claude review step and output limits must be positive integers');
   }
-  if (runner === 'codex' && !(Number.isSafeInteger(maxSteps) && maxSteps > 0)) {
-    throw new Error('Codex review step limit must be a positive integer');
+  if ((runner === 'codex' || runner === 'copilot') && !(Number.isSafeInteger(maxSteps) && maxSteps > 0)) {
+    throw new Error(`${runner === 'codex' ? 'Codex' : 'Copilot'} review step limit must be a positive integer`);
   }
-  const args = runner === 'codex' ? codexExecArgs({
+  const args = runner === 'copilot' ? copilotArgs(opts.spec, copilot!.logDir, copilot!.addDirs, copilot!.tools) : runner === 'codex' ? codexExecArgs({
     spec: opts.spec,
     cwd: opts.cwd,
     ...(codex?.writableDirs ? { writableDirs: codex.writableDirs, readableDirs: codex.readableDirs ?? [] } : {}),
@@ -396,7 +419,8 @@ async function spawnNativeCli(opts: RunAgyCliOptions, codex?: { codexHome: strin
     args.push('--print-timeout', timeoutArg(timeoutMs), '--sandbox');
     if (opts.structuredOnly) args.push('--mode', 'plan', '--disable-slash-commands');
   }
-  if (runner !== 'codex' && opts.schema) args.push('--json-schema', opts.schema);
+  // Copilot has no schema flag: its prompt carries the schema and the answer is parsed.
+  if (runner !== 'codex' && runner !== 'copilot' && opts.schema) args.push('--json-schema', opts.schema);
   if (runner === 'agy' && opts.spec.permissionMode === 'bypass' && !opts.structuredOnly) args.push('--dangerously-skip-permissions');
   const env: NodeJS.ProcessEnv = claude
     ? {
@@ -405,6 +429,7 @@ async function spawnNativeCli(opts: RunAgyCliOptions, codex?: { codexHome: strin
       ...REVIEW_COMMAND_ENV,
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxOutputTokens),
     }
+    : runner === 'copilot' ? copilotEnvironment(copilot!.home, copilot!.copilotHome)
     : runner === 'codex' ? codexEnvironment(codex!.codexHome, opts.spec, process.env, codex!.scratchHome) : agyEnvironment(agyHome!, opts.cwd);
   const promptOnStdin = runner !== 'agy' || agyStdin;
 
@@ -472,6 +497,7 @@ async function spawnNativeCli(opts: RunAgyCliOptions, codex?: { codexHome: strin
 
     const toolNames = new Map<string, string>();
     const codexState: CodexStreamState = {};
+    const copilotState: CopilotStreamState & { tools: Map<string, string> } = { tools: new Map(), keepNulls: opts.structuredOnly };
     let toolCalls = 0;
     const handleRecord = (record: Record<string, unknown>): void => {
       if (record.event === 'step_update') {
@@ -483,10 +509,15 @@ async function spawnNativeCli(opts: RunAgyCliOptions, codex?: { codexHome: strin
         if (step.step_type !== 'tool') return;
         const info = step.tool_info;
         const name = step.tool_name || info?.name || 'agy_tool';
-        // Codex has no turn limit of its own, so revuto stops it at review.maxSteps tool calls.
-        if (runner === 'codex' && ++toolCalls > maxSteps) {
+        // Codex and Copilot have no turn limit of their own, so revuto stops them at review.maxSteps tool calls.
+        if ((runner === 'codex' || runner === 'copilot') && ++toolCalls > maxSteps) {
           // Codex reports usage only when a turn completes, so a stopped turn carries steps only.
-          stopWithError(new NativeStepLimitError(`Codex CLI exceeded review.maxSteps (${maxSteps} tool calls)`, stepCount, 0));
+          stopWithError(new NativeStepLimitError(`${label} exceeded review.maxSteps (${maxSteps} tool calls)`, stepCount, 0));
+          return;
+        }
+        // Copilot is given the reading tools, or none: anything else is not to be trusted.
+        if (runner === 'copilot' && !(copilot!.tools?.length === 0 ? [] : ['Read', 'Grep', 'Glob']).includes(name)) {
+          stopWithError(new Error(`Copilot CLI used a tool it was not given: ${name}`));
           return;
         }
         // Producing the verdict is not an inspection of repository evidence.
@@ -515,13 +546,14 @@ async function spawnNativeCli(opts: RunAgyCliOptions, codex?: { codexHome: strin
         event = JSON.parse(line);
       } catch {
         // Codex writes its own log lines (MCP client errors, warnings) next to the JSON events.
-        if (runner === 'codex') return;
+        if (runner === 'codex' || runner === 'copilot') return;
         stopWithError(new Error('Native CLI emitted a non-JSON line in stream-json mode'));
         return;
       }
       if (!event || typeof event !== 'object') return;
       const record = event as Record<string, unknown>;
-      const events = claude ? normalizeClaudeEvents(record, toolNames) : runner === 'codex' ? normalizeCodexEvents(record, codexState) : [record];
+      const events = claude ? normalizeClaudeEvents(record, toolNames) : runner === 'codex' ? normalizeCodexEvents(record, codexState)
+        : runner === 'copilot' ? normalizeCopilotEvents(record, copilotState) : [record];
       for (const normalized of events) {
         handleRecord(normalized);
       }
@@ -586,7 +618,8 @@ async function spawnNativeCli(opts: RunAgyCliOptions, codex?: { codexHome: strin
     });
     if (promptOnStdin) {
       child.stdin!.on('error', stopWithError);
-      child.stdin!.end(agyStdin ? JSON.stringify({ event: 'user', message: { content: opts.prompt } }) + '\n' : opts.prompt);
+      child.stdin!.end(agyStdin ? JSON.stringify({ event: 'user', message: { content: opts.prompt } }) + '\n'
+        : runner === 'copilot' ? withoutMentions(opts.prompt, opts.structuredOnly) : opts.prompt);
     }
     if (opts.signal?.aborted) abort();
   }
@@ -595,7 +628,7 @@ async function spawnNativeCli(opts: RunAgyCliOptions, codex?: { codexHome: strin
 /** Small live probe used by `revuto doctor` without creating a review trace. */
 export async function probeAgy(spec: ModelSpec, cwd: string): Promise<AgyCliRun> {
   const result = await runAgyCli({
-    spec: spec.api === 'claude' || spec.api === 'codex' ? { ...spec, reasoningEffort: 'low' } : spec,
+    spec: spec.api === 'claude' || spec.api === 'codex' || spec.api === 'copilot' ? { ...spec, reasoningEffort: 'low' } : spec,
     cwd,
     prompt: 'Return exactly AGY_REVUTO_DOCTOR_OK and nothing else.',
     timeoutMs: AGY_DOCTOR_TIMEOUT_MS,
@@ -785,6 +818,12 @@ export function renderEscalation(escalation: { allow?: boolean; note?: string; v
 }
 
 export function buildAgyReviewPrompt(ctx: PrContext, skillMarkdown: string, runner: NativeRunner = 'agy', escalation: { allow?: boolean; note?: string } = {}): string {
+  const copilot = runner === 'copilot' ? [
+    `You are Revuto's autonomous pull-request reviewer running inside GitHub Copilot CLI.`,
+    `Review exactly the single PR described below. The current directory is the checked-out PR head. Your tools are view, grep and glob: there is no shell, and nothing can be run or changed. Read the diff files named under Workspace, then read the changed files and search for callers and impact.`,
+    `Do not ask questions and do not stop at a plan. Read the diff first, trace impact and callers, apply the repository knowledge, and then decide.`,
+    `Do not print credentials or remote URLs.`,
+  ] : [];
   const native = runner === 'agy' ? [] : [
     `You are Revuto's autonomous pull-request reviewer running inside ${runner === 'codex' ? 'Codex CLI' : 'Claude Code CLI'}.`,
     `Review exactly the single PR described below. The current directory is the checked-out PR head with its git history. Use the shell and file tools: git diff, git log, git show and git blame for the change and its history, rg and the file tools to trace callers and impact. Python is there for your own calculations and checks; write notes and scripts in the scratch directory named under Workspace.`,
@@ -792,7 +831,9 @@ export function buildAgyReviewPrompt(ctx: PrContext, skillMarkdown: string, runn
     `Do not ask questions and do not stop at a plan. Read the diff first, trace impact and callers, apply the repository knowledge, and then decide.`,
     `Do not change the checkout, and do not print credentials or remote URLs.`,
   ];
-  const setup = runner !== 'agy'
+  const setup = runner === 'copilot'
+    ? copilot
+    : runner !== 'agy'
     ? native
     : [
         `You are Revuto's autonomous pull-request reviewer running inside the Antigravity CLI.`,
@@ -810,9 +851,10 @@ export function buildAgyReviewPrompt(ctx: PrContext, skillMarkdown: string, runn
     `If there are findings, set decision to post_review, put a concise summary in body, and include one or more precise inline comments.`,
     `Return only the enforced structured result with decision, reason, body, and comments. Never return a simulated GitHub post or an empty findings review.`,
     ...(runner === 'codex' ? [`In each comment, set side, start_line and start_side to null unless the comment needs them.`] : []),
+    ...(runner === 'copilot' ? [`Your final message must be one JSON object, with no code fence or text around it, valid against this JSON Schema: ${agyReviewSchema(escalation.allow === true)}`] : []),
     '',
-    renderPrOverview(ctx, { diffHint: `read it with \`git diff ${ctx.diffRefSpec}\`` }),
-    renderReReview(ctx, 'git'),
+    renderPrOverview(ctx, { diffHint: runner === 'copilot' ? 'read the diff file named under Workspace' : `read it with \`git diff ${ctx.diffRefSpec}\`` }),
+    renderReReview(ctx, runner === 'copilot' ? 'files' : 'git'),
     renderEscalation(escalation),
     skillMarkdown.trim() ? `\n## Repository knowledge\n\n${skillMarkdown.trim()}` : '',
   ].filter(Boolean).join('\n');
@@ -822,12 +864,14 @@ export function buildAgyReviewPrompt(ctx: PrContext, skillMarkdown: string, runn
  * The re-review section: what changed since revuto's last reviewed head, and
  * how to read it. `mcp` runners get the new_changes tool, the others git.
  */
-export function renderReReview(ctx: PrContext, tools: 'mcp' | 'git'): string {
+export function renderReReview(ctx: PrContext, tools: 'mcp' | 'git' | 'files'): string {
   const inc = ctx.incremental;
   if (!inc) return '';
   const added = inc.fileChanges.reduce((sum, c) => sum + c.additions, 0);
   const removed = inc.fileChanges.reduce((sum, c) => sum + c.deletions, 0);
-  const how = tools === 'mcp'
+  const how = tools === 'files'
+    ? 'The since.diff file named under Workspace holds only that diff; pr.diff still holds the whole pull request.'
+    : tools === 'mcp'
     ? 'The new_changes tool returns only that diff (start with mode=stat); pr_diff still returns the whole PR diff for context.'
     : `Read it with \`git diff ${inc.range} -- <path>\`; the full PR diff stays at \`${ctx.diffRefSpec}\`.`;
   // File names and earlier finding text (which quotes PR content) are PR-controlled: fenced, names JSON-encoded.

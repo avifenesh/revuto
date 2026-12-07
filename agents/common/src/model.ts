@@ -77,7 +77,8 @@ function withoutFallbacks(spec: ModelSpec): ModelSpec {
 
 function buildSingleChatModel(spec: ModelSpec): LanguageModelV4 {
   const single = withoutFallbacks(spec);
-  if (single.api === 'agy') return new AgyLanguageModel(single);
+  // The CLI completion bridge: AGY and Copilot return tool selections that revuto runs itself.
+  if (single.api === 'agy' || single.api === 'copilot') return new AgyLanguageModel(single);
   if (isNativeRunner(single)) {
     throw new Error('CLI models are driven by the native review runner, not the OpenAI-compatible model factory');
   }

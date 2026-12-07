@@ -22,8 +22,8 @@ export interface ModelSpec {
   readonly baseURL: string;
   /** Model id as the endpoint expects it (e.g. "global.anthropic.claude-opus-5-5", "qwen3-8b"). */
   readonly model: string;
-  /** API surface. chat/responses/converse use HTTP; agy uses a native CLI for all roles; claude/codex are native review runners. Defaults to chat. */
-  readonly api?: 'chat' | 'responses' | 'converse' | 'agy' | 'claude' | 'codex';
+  /** API surface. chat/responses/converse use HTTP; agy uses a native CLI for all roles; claude/codex are native review runners; copilot reviews and completes. Defaults to chat. */
+  readonly api?: 'chat' | 'responses' | 'converse' | 'agy' | 'claude' | 'codex' | 'copilot';
   /** Reasoning effort for Responses/reasoning models. Converse Claude defaults to "medium"; "max" is its ceiling. */
   readonly reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   /**
@@ -226,9 +226,9 @@ export function isAnthropicModelId(model: string): boolean {
   return m.includes('anthropic.') || m.startsWith('claude');
 }
 
-/** True for specs driven by a native agent CLI (AGY, Claude Code, Codex) instead of an HTTP model API. */
+/** True for specs driven by a native agent CLI (AGY, Claude Code, Codex, Copilot) instead of an HTTP model API. */
 export function isNativeRunner(spec: ModelSpec): boolean {
-  return spec.api === 'agy' || spec.api === 'claude' || spec.api === 'codex';
+  return spec.api === 'agy' || spec.api === 'claude' || spec.api === 'codex' || spec.api === 'copilot';
 }
 
 function isClaudeSpec(spec: ModelSpec): boolean {
@@ -258,7 +258,7 @@ export const DEFAULT_SMALL_REVIEW: SmallReviewConfig = {
 };
 export const DEFAULT_MEDIUM_REVIEW: MediumReviewConfig = { maxCodeLines: 500 };
 export const DEFAULT_RISK_REVIEW: RiskReviewConfig = { paths: [], hotspotMinReinforcement: 3 };
-const MODEL_APIS = ['chat', 'responses', 'converse', 'agy', 'claude', 'codex'] as const;
+const MODEL_APIS = ['chat', 'responses', 'converse', 'agy', 'claude', 'codex', 'copilot'] as const;
 const REVIEW_ROLES = ['review', 'reviewSmall', 'reviewMedium'];
 const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 const AUTH_MODES = ['auto', 'bearer', 'aws', 'grok', 'agy-oauth', 'subscription', 'none'] as const;
@@ -362,6 +362,12 @@ function checkModel(m: ModelSpec | undefined, role: string): ModelSpec {
   }
   if (api === 'codex' && !REVIEW_ROLES.includes(baseRole)) {
     throw new Error(`config: native Codex CLI is supported only for models.review, models.reviewSmall and models.reviewMedium`);
+  }
+  if (api === 'copilot') {
+    if (baseRole === 'embedder') throw new Error('config: Copilot CLI serves no embeddings: models.embedder cannot use it');
+    // Copilot signs in with its own login; revuto hands it no credential.
+    if (m.baseURL !== 'copilot://local') throw new Error(`config: models.${role}.baseURL must be copilot://local`);
+    if (auth !== undefined && auth !== 'none') throw new Error(`config: models.${role}.auth must be none when models.${role}.api is copilot`);
   }
   if (auth === 'subscription' && api !== 'claude' && api !== 'codex') {
     throw new Error(`config: models.${role}.auth subscription needs api claude or codex`);

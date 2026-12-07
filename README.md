@@ -84,6 +84,17 @@ On your ChatGPT plan:
 { "api": "codex", "baseURL": "codex://openai", "auth": "subscription", "model": "gpt-6.1-sol", "reasoningEffort": "high" }
 ```
 
+On a GitHub Copilot plan (sign in once with `copilot login`):
+
+```json
+{ "api": "copilot", "baseURL": "copilot://local", "auth": "none", "model": "gpt-6.1-sol", "reasoningEffort": "high" }
+```
+
+A Copilot review gets the `view`, `grep` and `glob` tools only: no shell, so revuto writes
+the diff and the log to files it can read. It also serves `curator` and `distill`
+(with no tools). `guard` stays on an HTTP model. Use `"model": "fusion-max"` for Copilot
+Fusion at its top tier.
+
 Mix them. Big PRs go to Claude (Codex takes over if Claude refuses), small ones to
 Codex, Gemini curates skills and GLM distills PR history:
 

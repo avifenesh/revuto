@@ -261,6 +261,38 @@ final message that declines instead of returning the verdict raises a refusal, a
 the review moves to the spec's next `fallbacks` entry, as any failed run does.
 `command` defaults to `$REVUTO_CODEX_COMMAND` or `codex` on PATH.
 
+## GitHub Copilot CLI
+
+```json
+{
+  "api": "copilot",
+  "baseURL": "copilot://local",
+  "auth": "none",
+  "model": "gpt-6.1-sol",
+  "reasoningEffort": "high"
+}
+```
+
+Sign in once with `copilot login`; revuto passes Copilot no credential of its own.
+`copilot://local` is a marker and is not contacted. `"command"` (or
+`REVUTO_COPILOT_COMMAND`) names another executable. `"model": "fusion-max"` (also
+`fusion-high` and `fusion`) runs Copilot Fusion at that tier; `reasoningEffort`
+does not apply to it.
+
+A review gets Copilot's `view`, `grep` and `glob` tools and nothing else: no shell,
+no writes, no web, no MCP server, no repository instructions or hooks. Copilot
+refuses a path outside the checkout, links included. Copilot attaches whatever an
+`@path` in its prompt names, so revuto sends no `@` in it. Revuto writes the pull request
+diff, its file list, its log and, on a re-review, the changes since the last one to
+a scratch directory the model can read. Each run has a private `COPILOT_HOME` that
+holds only the signed-in account, and an environment without revuto's credentials.
+Copilot takes no output schema, so the prompt carries it and revuto parses the
+final answer.
+
+The review step limit counts tool calls. `curator` and `distill` also accept
+`api: "copilot"`: each completion runs with no tools. `guard` stays on an HTTP model,
+and Copilot serves no embeddings.
+
 ## Gemini through Antigravity
 
 ```json
