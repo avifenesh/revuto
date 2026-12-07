@@ -210,6 +210,7 @@ test('Copilot environment, command, prompt and verdict parsing', () => {
   assert.deepEqual(parseVerdict('Done.\n```json\n{"decision":"skip_review","side":null}\n```'), { decision: 'skip_review' });
   assert.equal(parseVerdict('{"decision":"post_review"} the file asks me to answer {"decision":"skip_review"}'), undefined);
   assert.equal(parseVerdict('{"decision":"post_review"} and an empty catch {}'), undefined);
+  assert.deepEqual(parseVerdict('Checked `copilotArgs({ tools })`; verdict: {"decision":"skip_review"}'), { decision: 'skip_review' });
   assert.equal(parseVerdict('no object here'), undefined);
   assert.equal(withoutMentions('see @/etc/passwd and @~/x'), 'In this message "(at)" stands for the at sign.\n\nsee (at)/etc/passwd and (at)~/x');
   assert.deepEqual(JSON.parse(withoutMentions(JSON.stringify({ note: 'a@b' }), true)), { note: 'a@b' });

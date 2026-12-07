@@ -107,29 +107,35 @@ export function withoutMentions(prompt: string, json = false): string {
  * these commands hold no token, so nothing here may fetch.
  */
 export async function writeReviewFiles(cwd: string, dir: string, diffRange?: string, sinceRange?: string, signal?: AbortSignal): Promise<string[]> {
-  const git = (args: string[]): Promise<string> => reviewGit(args, { cwd, env: { GIT_NO_LAZY_FETCH: '1' }, signal });
+  const git = (args: string[], discard = false): Promise<string> => reviewGit(args, { cwd, env: { GIT_NO_LAZY_FETCH: '1' }, signal, discard });
   const diff = ['diff', '--no-ext-diff', '--no-textconv'];
   const lines: string[] = [];
-  const add = async (name: string, what: string, content: string): Promise<void> => {
+  const note = (name: string, what: string): string => {
     const path = join(dir, name);
-    await writeFile(path, content);
     lines.push(`- ${what}: ${path}`);
+    return path;
+  };
+  // A diff's size is the PR author's to choose: git writes it to the file itself,
+  // so the daemon never holds it.
+  const addDiff = async (name: string, what: string, args: string[]): Promise<void> => {
+    await git([...diff, `--output=${note(name, what)}`, ...args], true);
   };
   for (const range of [diffRange, sinceRange]) {
     if (range?.startsWith('-')) throw new Error('invalid diff range');
   }
   if (diffRange) {
-    await add('pr.diff', 'The pull request diff, read it first', await git([...diff, diffRange, '--']));
-    await add('pr.stat', 'Its changed files', await git([...diff, '--stat=200', diffRange, '--']));
+    await addDiff('pr.diff', 'The pull request diff, read it first', [diffRange, '--']);
+    await addDiff('pr.stat', 'Its changed files', ['--stat=200', diffRange, '--']);
     // File names only: line counts would need blobs a partial clone does not hold.
-    await add('history.txt', 'The commits of the pull request', await git(['log', '--no-renames', '--name-status', diffRange.replace('...', '..'), '--']));
+    await writeFile(note('history.txt', 'The commits of the pull request'), await git(['log', '--no-renames', '--name-status', diffRange.replace('...', '..'), '--']));
   }
   if (sinceRange && diffRange) {
     // A base branch merged into the PR since the last review is not the PR's change.
     const [base, head] = diffRange.split(/\.{2,3}/);
     const paths = await reReviewPaths(git, base!, sinceRange.split('..')[0]!, head!);
-    await add('since.diff', 'Only what changed since your last review',
-      paths.length ? await git([...diff, sinceRange, '--', ...paths.map((path) => `:(literal)${path}`)]) : '');
+    const what = 'Only what changed since your last review';
+    if (paths.length) await addDiff('since.diff', what, [sinceRange, '--', ...paths.map((path) => `:(literal)${path}`)]);
+    else await writeFile(note('since.diff', what), '');
   }
   return lines;
 }
@@ -196,18 +202,22 @@ export function normalizeCopilotEvents(record: Record<string, unknown>, state: C
 }
 
 /**
- * The JSON object of a final answer. Copilot enforces no output schema, so a
- * sentence or a code fence may lead the object, and only a closing fence may
- * follow it: an object quoted anywhere else is never taken for the verdict. The
- * caller validates the shape.
+ * The JSON object that ends a final answer. Copilot enforces no output schema, so
+ * a sentence or a code fence may lead it, and only a closing fence may follow it.
+ * When an earlier object opens before it, which one was meant is not known (a
+ * planted verdict can be quoted last), so none is taken. The caller validates.
  */
 export function parseVerdict(response: string | undefined, keepNulls = false): unknown {
   const body = response?.trim().replace(/\s*```$/, '');
-  const start = body?.indexOf('{') ?? -1;
-  if (!body || start < 0) return undefined;
-  try {
-    return JSON.parse(body.slice(start), keepNulls ? undefined : (_key, value) => (value === null ? undefined : value));
-  } catch {
-    return undefined;
+  if (!body) return undefined;
+  for (let start = body.indexOf('{'); start >= 0; start = body.indexOf('{', start + 1)) {
+    let value: unknown;
+    try {
+      value = JSON.parse(body.slice(start), keepNulls ? undefined : (_key, v) => (v === null ? undefined : v));
+    } catch {
+      continue;
+    }
+    return /\{\s*"/.test(body.slice(0, start)) ? undefined : value;
   }
+  return undefined;
 }
