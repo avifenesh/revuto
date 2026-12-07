@@ -116,7 +116,7 @@ export async function writeReviewFiles(cwd: string, dir: string, diffRange?: str
     return path;
   };
   // A diff's size is the PR author's to choose: git writes it to the file itself,
-  // so the daemon never holds it.
+  // so the daemon never holds it. The same holds for the log below.
   const addDiff = async (name: string, what: string, args: string[]): Promise<void> => {
     await git([...diff, `--output=${note(name, what)}`, ...args], true);
   };
@@ -127,7 +127,8 @@ export async function writeReviewFiles(cwd: string, dir: string, diffRange?: str
     await addDiff('pr.diff', 'The pull request diff, read it first', [diffRange, '--']);
     await addDiff('pr.stat', 'Its changed files', ['--stat=200', diffRange, '--']);
     // File names only: line counts would need blobs a partial clone does not hold.
-    await writeFile(note('history.txt', 'The commits of the pull request'), await git(['log', '--no-renames', '--name-status', diffRange.replace('...', '..'), '--']));
+    // Commit messages are the author's too: the log goes straight to its file as well.
+    await git(['log', '--no-renames', '--name-status', `--output=${note('history.txt', 'The commits of the pull request')}`, diffRange.replace('...', '..'), '--'], true);
   }
   if (sinceRange && diffRange) {
     // A base branch merged into the PR since the last review is not the PR's change.
