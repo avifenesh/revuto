@@ -545,7 +545,7 @@ test('repair inherits only PATH, HOME and configured environment names', async (
     assert.ok(keys.includes('PATH'));
     assert.ok(keys.includes('HOME'));
     assert.ok(keys.includes('REVUTO_REPAIR_ALLOWED'));
-    assert.ok(keys.every((key) => ['PATH', 'HOME', 'REVUTO_REPAIR_ALLOWED'].includes(key)));
+    assert.ok(keys.every((key) => ['PATH', 'HOME', 'REVUTO_REPAIR_ALLOWED', '__CF_USER_TEXT_ENCODING'].includes(key)));
   } finally {
     delete process.env.REVUTO_REPAIR_ALLOWED;
     delete process.env.REVUTO_REPAIR_SECRET;

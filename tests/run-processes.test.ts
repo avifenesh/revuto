@@ -46,7 +46,7 @@ const prompt = runner === 'agy' ? args[args.indexOf('-p') + 1] : readFileSync(0,
 const sameGroup = prompt.includes('same-group');
 // The descendant records its pid and session id once it ignores SIGTERM, so a reap must escalate to SIGKILL.
 const marker = process.argv[1] + '.pids';
-const keep = spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{});const sid=Number(require('fs').readFileSync('/proc/self/stat','utf8').split(') ')[1].split(' ')[3]);require('fs').writeFileSync(process.argv[1],JSON.stringify([process.pid,sid]));setInterval(()=>{},1000)", marker], { detached: !sameGroup, stdio: 'ignore' });
+const keep = spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{});let sid=-1;try{sid=Number(require('fs').readFileSync('/proc/self/stat','utf8').split(') ')[1].split(' ')[3])}catch{};require('fs').writeFileSync(process.argv[1],JSON.stringify([process.pid,sid]));setInterval(()=>{},1000)", marker], { detached: !sameGroup, stdio: 'ignore' });
 keep.unref();
 for (let i = 0; !existsSync(marker) && i < 1500; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 if (prompt.includes('hang')) setInterval(() => {}, 1000);
@@ -72,6 +72,7 @@ const specs = (command: string): Record<'agy' | 'claude' | 'codex', ModelSpec> =
 });
 
 const running = (pid: number) => {
+  if (process.platform !== 'linux') { try { process.kill(pid, 0); return true; } catch { return false; } }
   const stat = `/proc/${pid}/stat`;
   try { return readFileSync(stat, 'utf8').split(') ')[1]?.[0] !== 'Z'; } catch { return false; }
 };
@@ -227,7 +228,7 @@ test('a native CLI sees exactly the environment revuto built for it', { skip: pr
   const command = fakeCli(dir);
   const keys = async (runner: 'agy' | 'codex' | 'claude') => {
     await runAgyCli({ spec: specs(command)[runner], cwd: dir, prompt: 'review' });
-    return JSON.parse(readFileSync(`${command}.env`, 'utf8')) as string[];
+    return (JSON.parse(readFileSync(`${command}.env`, 'utf8')) as string[]).filter((key) => key !== '__CF_USER_TEXT_ENCODING'); // macOS adds it to every process
   };
   try {
     assert.deepEqual(await keys('agy'), Object.keys(agyEnvironment('home', dir)).sort());
