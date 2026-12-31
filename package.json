@@ -76,7 +76,7 @@
     "ai": "7.1.1",
     "better-sqlite3": "^13.2.0",
     "gray-matter": "^4.0.3",
-    "node-cron": "^4.5.0",
+    "node-cron": "^4.6.2",
     "surrealdb": "^2.1.1",
     "zod": "^4.6.5"
   },
